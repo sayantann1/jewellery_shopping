@@ -1,28 +1,40 @@
 import prisma from "@/app/lib/db";
 import { LoadingProductCard, ProductCard } from "./ProductCard";
 import { Suspense } from "react";
-import { unstable_noStore as noStore } from "next/cache";
+import { unstable_cache } from "next/cache";
+
+const getCachedFeaturedProducts = unstable_cache(
+  async () => {
+    return await prisma.product.findMany({
+      where: {
+        status: "published",
+        isFeatured: true,
+      },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        images: true,
+        price: true,
+      },
+      orderBy: {
+        createdAt: "desc",
+      },
+      take: 3,
+    });
+  },
+  ["featured-products"],
+  { revalidate: 300, tags: ["products"] }
+);
 
 async function getData() {
-  const data = await prisma.product.findMany({
-    where: {
-      status: "published",
-      isFeatured: true,
-    },
-    select: {
-      id: true,
-      name: true,
-      description: true,
-      images: true,
-      price: true,
-    },
-    orderBy: {
-      createdAt: "desc",
-    },
-    take: 3,
-  });
-
-  return data;
+  try {
+    const data = await getCachedFeaturedProducts();
+    return { data, error: false };
+  } catch (error) {
+    console.error("Failed to load featured products:", error);
+    return { data: [], error: true };
+  }
 }
 
 export function FeaturedProducts() {
@@ -37,8 +49,16 @@ export function FeaturedProducts() {
 }
 
 async function LoadFeaturedproducts() {
-  noStore();
-  const data = await getData();
+  const { data, error } = await getData();
+
+  if (error) {
+    return (
+      <div className="mt-5 rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+        Featured products are temporarily unavailable while our catalog
+        reconnects. Please refresh in a moment.
+      </div>
+    );
+  }
 
   return (
     <div className="mt-5 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">

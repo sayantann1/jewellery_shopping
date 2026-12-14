@@ -8,16 +8,30 @@ import {
   LoginLink,
   RegisterLink,
 } from "@kinde-oss/kinde-auth-nextjs/components";
-import { redis } from "@/app/lib/redis";
+import { getCart } from "@/app/lib/cart";
 import { Cart } from "@/app/lib/interfaces";
 
 export async function Navbar() {
-  const { getUser } = getKindeServerSession();
-  const user = await getUser();
+  let user: Awaited<ReturnType<ReturnType<typeof getKindeServerSession>["getUser"]>> = null;
 
-  const cart: Cart | null = await redis.get(`cart-${user?.id}`);
+  try {
+    const { getUser } = getKindeServerSession();
+    user = await getUser();
+  } catch (error) {
+    console.error("Failed to fetch Kinde user in Navbar:", error);
+  }
 
-  const total = cart?.items.reduce((sum, item) => sum + item.quantity, 0) || 0;
+  let cart: Cart | null = null;
+  if (user?.id) {
+    try {
+      cart = await getCart(user.id);
+    } catch (error) {
+      console.error("Failed to fetch cart in Navbar:", error);
+    }
+  }
+
+  const total =
+    cart?.items?.reduce((sum, item) => sum + item.quantity, 0) || 0;
 
   return (
     <nav className="w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 flex items-center justify-between bg-white">
@@ -42,9 +56,9 @@ export async function Navbar() {
               </Link>
 
               <UserDropdown
-                email={user.email as string}
-                name={user.given_name as string}
-                userImage={`https://avatar.vercel.sh/${user.given_name}`}
+                email={user.email ?? ""}
+                name={user.given_name ?? "User"}
+                userImage={`https://avatar.vercel.sh/${user.given_name ?? "user"}`}
               />
             </>
           ) : (

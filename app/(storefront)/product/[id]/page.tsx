@@ -5,22 +5,30 @@ import { ImageSlider } from "@/app/components/storefront/ImageSlider";
 import prisma from "@/app/lib/db";
 
 import { StarIcon } from "lucide-react";
+import { unstable_cache } from "next/cache";
 import { notFound } from "next/navigation";
-import { unstable_noStore as noStore } from "next/cache";
+
+const getCachedProduct = unstable_cache(
+  async (productId: string) => {
+    return await prisma.product.findUnique({
+      where: {
+        id: productId,
+      },
+      select: {
+        price: true,
+        images: true,
+        description: true,
+        name: true,
+        id: true,
+      },
+    });
+  },
+  ["product-detail"],
+  { revalidate: 300, tags: ["products"] }
+);
 
 async function getData(productId: string) {
-  const data = await prisma.product.findUnique({
-    where: {
-      id: productId,
-    },
-    select: {
-      price: true,
-      images: true,
-      description: true,
-      name: true,
-      id: true,
-    },
-  });
+  const data = await getCachedProduct(productId);
 
   if (!data) {
     return notFound();
@@ -34,7 +42,6 @@ export default async function ProductIdRoute({
 }: {
   params: { id: string };
 }) {
-  noStore();
   const data = await getData(params.id);
   const addProducttoShoppingCart = addItem.bind(null, data.id);
   return (

@@ -2,14 +2,25 @@
 
 import { getKindeServerSession } from "@kinde-oss/kinde-auth-nextjs/server";
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { parseWithZod } from "@conform-to/zod";
 import { bannerSchema, productSchema } from "./lib/zodSchemas";
 import prisma from "./lib/db";
-import { redis } from "./lib/redis";
+import { clearCart, getCart, setCart } from "./lib/cart";
 import { Cart } from "./lib/interfaces";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { stripe } from "./lib/stripe";
 import Stripe from "stripe";
+
+function getCallbackBaseUrl(): string {
+  const raw =
+    process.env.STRIPE_CALLBACK_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.KINDE_SITE_URL ||
+    headers().get("origin") ||
+    "http://localhost:3000";
+  return raw.replace(/\/+$/, "");
+}
 
 export async function createProduct(prevState: unknown, formData: FormData) {
   const { getUser } = getKindeServerSession();
@@ -40,14 +51,15 @@ export async function createProduct(prevState: unknown, formData: FormData) {
       images: flattenUrls,
       category: submission.value.category,
       quantity: submission.value.quantity,
-      isFeatured: submission.value.isFeatured === true ? true : false,
+      isFeatured: submission.value.isFeatured === true,
     },
   });
 
+  revalidateTag("products");
   redirect("/dashboard/products");
 }
 
-export async function editProduct(prevState: any, formData: FormData) {
+export async function editProduct(prevState: unknown, formData: FormData) {
   const { getUser } = getKindeServerSession();
   const user = await getUser();
 
@@ -68,7 +80,6 @@ export async function editProduct(prevState: any, formData: FormData) {
   );
 
   const productId = formData.get("productId") as string;
-  console.log(submission.value);
   await prisma.product.update({
     where: {
       id: productId,
@@ -78,13 +89,14 @@ export async function editProduct(prevState: any, formData: FormData) {
       description: submission.value.description,
       category: submission.value.category,
       price: submission.value.price,
-      isFeatured: submission.value.isFeatured === true ? true : false,
+      isFeatured: submission.value.isFeatured === true,
       status: submission.value.status,
       quantity: submission.value.quantity,
       images: flattenUrls,
     },
   });
 
+  revalidateTag("products");
   redirect("/dashboard/products");
 }
 
@@ -96,16 +108,25 @@ export async function deleteProduct(formData: FormData) {
     return redirect("/");
   }
 
-  await prisma.product.delete({
+  const productId = formData.get("productId") as string;
+
+  await prisma.ordersOnProducts.deleteMany({
     where: {
-      id: formData.get("productId") as string,
+      productId,
     },
   });
 
+  await prisma.product.delete({
+    where: {
+      id: productId,
+    },
+  });
+
+  revalidateTag("products");
   redirect("/dashboard/products");
 }
 
-export async function createBanner(prevState: any, formData: FormData) {
+export async function createBanner(prevState: unknown, formData: FormData) {
   const { getUser } = getKindeServerSession();
   const user = await getUser();
 
@@ -128,6 +149,7 @@ export async function createBanner(prevState: any, formData: FormData) {
     },
   });
 
+  revalidateTag("banners");
   redirect("/dashboard/banner");
 }
 
@@ -145,6 +167,7 @@ export async function deleteBanner(formData: FormData) {
     },
   });
 
+  revalidateTag("banners");
   redirect("/dashboard/banner");
 }
 
@@ -156,7 +179,7 @@ export async function addItem(productId: string) {
     return redirect("/");
   }
 
-  let cart: Cart | null = await redis.get(`cart-${user.id}`);
+  const cart: Cart | null = await getCart(user.id);
 
   const selectedProduct = await prisma.product.findUnique({
     select: {
@@ -173,7 +196,9 @@ export async function addItem(productId: string) {
   if (!selectedProduct) {
     throw new Error("No product with this id");
   }
-  let myCart = {} as Cart;
+
+  const imageString = selectedProduct.images[0] ?? "";
+  let myCart: Cart;
 
   if (!cart || !cart.items) {
     myCart = {
@@ -182,7 +207,7 @@ export async function addItem(productId: string) {
         {
           price: selectedProduct.price,
           id: selectedProduct.id,
-          imageString: selectedProduct.images[0],
+          imageString,
           name: selectedProduct.name,
           quantity: 1,
         },
@@ -191,27 +216,31 @@ export async function addItem(productId: string) {
   } else {
     let itemFound = false;
 
-    myCart.items = cart.items.map((item) => {
+    const updatedItems = cart.items.map((item) => {
       if (item.id === productId) {
         itemFound = true;
-        item.quantity += 1;
+        return { ...item, quantity: item.quantity + 1 };
       }
-
       return item;
     });
 
     if (!itemFound) {
-      myCart.items.push({
+      updatedItems.push({
         id: selectedProduct.id,
-        imageString: selectedProduct.images[0],
+        imageString,
         name: selectedProduct.name,
         price: selectedProduct.price,
         quantity: 1,
       });
     }
+
+    myCart = {
+      userId: user.id,
+      items: updatedItems,
+    };
   }
 
-  await redis.set(`cart-${user.id}`, myCart);
+  await setCart(user.id, myCart);
 
   revalidatePath("/", "layout");
 }
@@ -224,20 +253,24 @@ export async function delItem(formData: FormData) {
     return redirect("/");
   }
 
-  const productId = formData.get("productId");
+  const productId = formData.get("productId") as string;
 
-  let cart: Cart | null = await redis.get(`cart-${user.id}`);
+  const cart: Cart | null = await getCart(user.id);
 
   if (cart && cart.items) {
-    const updateCart: Cart = {
-      userId: user.id,
-      items: cart.items.filter((item) => item.id !== productId),
-    };
-
-    await redis.set(`cart-${user.id}`, updateCart);
+    const remainingItems = cart.items.filter((item) => item.id !== productId);
+    if (remainingItems.length === 0) {
+      await clearCart(user.id);
+    } else {
+      await setCart(user.id, {
+        userId: user.id,
+        items: remainingItems,
+      });
+    }
   }
 
   revalidatePath("/bag");
+  revalidatePath("/", "layout");
 }
 
 export async function checkOut() {
@@ -248,51 +281,62 @@ export async function checkOut() {
     return redirect("/");
   }
 
-  let cart: Cart | null = await redis.get(`cart-${user.id}`);
+  const cart: Cart | null = await getCart(user.id);
 
-  if (cart && cart.items) {
-    const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] =
-      cart.items.map((item) => ({
-        price_data: {
-          currency: "usd",
-          unit_amount: item.price * 100,
-          product_data: {
-            name: item.name,
-            images: [item.imageString],
-          },
-        },
-        quantity: item.quantity,
-      }));
-
-    const orderProducts = cart?.items.map((i) => {
-      return { product: { connect: { id: i.id } } };
-    });
-    const amountTotal = cart?.items
-      .map((t) => t.price)
-      ?.reduce((a, b) => Number(a) + Number(b), 0);
-    console.log(amountTotal);
-    const order = await prisma.order.create({
-      data: {
-        amount: amountTotal,
-        status: "pending",
-        products: { create: orderProducts },
-        userId: user.id,
-      },
-    });
-
-    const session = await stripe.checkout.sessions.create({
-      mode: "payment",
-      line_items: lineItems,
-      success_url: process.env.STRIPE_CALLBACK_URL + "/payment/success",
-      cancel_url: process.env.STRIPE_CALLBACK_URL + "/payment/cancel",
-      metadata: {
-        userId: user.id,
-        orderId: order.id,
-      },
-    });
-
-    await redis.del(`cart-${session.metadata?.userId}`);
-
-    return redirect(session.url as string);
+  if (!cart || !cart.items || cart.items.length === 0) {
+    return redirect("/bag");
   }
+
+  const lineItems: Stripe.Checkout.SessionCreateParams.LineItem[] =
+    cart.items.map((item) => ({
+      price_data: {
+        currency: "usd",
+        unit_amount: item.price * 100,
+        product_data: {
+          name: item.name,
+          ...(item.imageString && item.imageString.startsWith("http")
+            ? { images: [item.imageString] }
+            : {}),
+        },
+      },
+      quantity: item.quantity,
+    }));
+
+  const orderProducts = cart.items.map((i) => ({
+    product: { connect: { id: i.id } },
+  }));
+
+  const amountTotal = cart.items.reduce(
+    (sum, item) => sum + Number(item.price) * Number(item.quantity),
+    0
+  );
+
+  const order = await prisma.order.create({
+    data: {
+      amount: amountTotal,
+      status: "pending",
+      products: { create: orderProducts },
+      userId: user.id,
+    },
+  });
+
+  const baseUrl = getCallbackBaseUrl();
+  const session = await stripe.checkout.sessions.create({
+    mode: "payment",
+    line_items: lineItems,
+    success_url: `${baseUrl}/payment/success`,
+    cancel_url: `${baseUrl}/payment/cancel`,
+    metadata: {
+      userId: user.id,
+      orderId: order.id,
+    },
+  });
+
+  await clearCart(user.id);
+
+  if (!session.url) {
+    throw new Error("Stripe checkout session did not return a redirect URL.");
+  }
+
+  return redirect(session.url);
 }

@@ -3,13 +3,18 @@ import { getKindeServerSession } from "@kinde-oss/kinde-auth-nextjs/server";
 import { NextResponse } from "next/server";
 import { unstable_noStore as noStore } from "next/cache";
 
-export async function GET() {
+export async function GET(req: Request) {
   noStore();
   const { getUser } = getKindeServerSession();
   const user = await getUser();
 
-  if (!user || user === null || !user.id) {
-    throw new Error("Something went wrong...");
+  const redirectBase =
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.KINDE_SITE_URL ||
+    new URL("/", req.url).toString();
+
+  if (!user || !user.id) {
+    return NextResponse.redirect(new URL("/", redirectBase));
   }
 
   let dbUser = await prisma.user.findUnique({
@@ -26,14 +31,10 @@ export async function GET() {
         lastName: user.family_name ?? "",
         email: user.email ?? "",
         profileImage:
-          user.picture ?? `https://avatar.vercel.sh/${user.given_name}`,
+          user.picture ?? `https://avatar.vercel.sh/${user.given_name ?? "user"}`,
       },
     });
   }
 
-  return NextResponse.redirect(
-    process.env.NODE_ENV === "development"
-      ? "http://localhost:3000/"
-      : "https://jewellery-shopping.vercel.app/"
-  );
+  return NextResponse.redirect(new URL("/", redirectBase));
 }

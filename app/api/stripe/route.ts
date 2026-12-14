@@ -1,24 +1,25 @@
+import { clearCart } from "@/app/lib/cart";
 import prisma from "@/app/lib/db";
-import { Cart } from "@/app/lib/interfaces";
-import { redis } from "@/app/lib/redis";
 import { stripe } from "@/app/lib/stripe";
 import { headers } from "next/headers";
 
 export async function POST(req: Request) {
   const body = await req.text();
+  const signature = headers().get("Stripe-Signature");
+  const webhookSecret = process.env.STRIPE_SECRET_WEBHOOK;
 
-  const signature = headers().get("Stripe-Signature") as string;
+  if (!signature || !webhookSecret) {
+    return new Response("Missing Stripe webhook signature or secret", {
+      status: 400,
+    });
+  }
 
   let event;
 
   try {
-    event = stripe.webhooks.constructEvent(
-      body,
-      signature,
-      process.env.STRIPE_SECRET_WEBHOOK as string
-    );
+    event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
   } catch (error: unknown) {
-    console.log("error", error);
+    console.error("Stripe webhook verification error:", error);
     return new Response("Webhook Error", { status: 400 });
   }
 
@@ -26,21 +27,27 @@ export async function POST(req: Request) {
     case "checkout.session.completed": {
       const session = event.data.object;
 
-      await prisma.order.update({
-        where: {
-          id: session.metadata?.orderId as string,
-        },
-        data: {
-          amount: session.amount_total as number,
-          status: session.status as string,
-          userId: session.metadata?.userId,
-        },
-      });
+      if (session.metadata?.orderId) {
+        await prisma.order.update({
+          where: {
+            id: session.metadata.orderId,
+          },
+          data: {
+            amount: session.amount_total ?? 0,
+            status: session.status ?? "complete",
+            userId: session.metadata?.userId,
+          },
+        });
+      }
+
+      if (session.metadata?.userId) {
+        await clearCart(session.metadata.userId);
+      }
 
       break;
     }
     default: {
-      console.log("unhandled event");
+      console.log("Unhandled Stripe event:", event.type);
     }
   }
 

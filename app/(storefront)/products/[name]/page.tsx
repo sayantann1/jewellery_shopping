@@ -1,93 +1,52 @@
 import { ProductCard } from "@/app/components/storefront/ProductCard";
 import prisma from "@/app/lib/db";
+import { unstable_cache } from "next/cache";
 import { notFound } from "next/navigation";
-import { unstable_noStore as noStore } from "next/cache";
+
+const CATEGORY_TITLES = {
+  all: "All Products",
+  diamond: "Diamond Products",
+  silver: "Silver Products",
+  gold: "Gold Products",
+} as const;
+
+type CategorySlug = keyof typeof CATEGORY_TITLES;
+
+function isCategorySlug(value: string): value is CategorySlug {
+  return value in CATEGORY_TITLES;
+}
+
+const getCachedCategoryProducts = unstable_cache(
+  async (productCategory: CategorySlug) => {
+    const data = await prisma.product.findMany({
+      select: {
+        name: true,
+        images: true,
+        price: true,
+        id: true,
+        description: true,
+      },
+      where: {
+        status: "published",
+        ...(productCategory === "all" ? {} : { category: productCategory }),
+      },
+    });
+
+    return {
+      title: CATEGORY_TITLES[productCategory],
+      data,
+    };
+  },
+  ["category-products"],
+  { revalidate: 300, tags: ["products"] }
+);
 
 async function getData(productCategory: string) {
-  switch (productCategory) {
-    case "all": {
-      const data = await prisma.product.findMany({
-        select: {
-          name: true,
-          images: true,
-          price: true,
-          id: true,
-          description: true,
-        },
-        where: {
-          status: "published",
-        },
-      });
-
-      return {
-        title: "All Products",
-        data: data,
-      };
-    }
-    case "diamond": {
-      const data = await prisma.product.findMany({
-        where: {
-          status: "published",
-          category: "diamond",
-        },
-        select: {
-          name: true,
-          images: true,
-          price: true,
-          id: true,
-          description: true,
-        },
-      });
-
-      return {
-        title: "Diamond Products",
-        data: data,
-      };
-    }
-    case "silver": {
-      const data = await prisma.product.findMany({
-        where: {
-          status: "published",
-          category: "silver",
-        },
-        select: {
-          name: true,
-          images: true,
-          price: true,
-          id: true,
-          description: true,
-        },
-      });
-
-      return {
-        title: "Silver Products",
-        data: data,
-      };
-    }
-    case "gold": {
-      const data = await prisma.product.findMany({
-        where: {
-          status: "published",
-          category: "gold",
-        },
-        select: {
-          name: true,
-          images: true,
-          price: true,
-          id: true,
-          description: true,
-        },
-      });
-
-      return {
-        title: "Gold Products",
-        data: data,
-      };
-    }
-    default: {
-      return notFound();
-    }
+  if (!isCategorySlug(productCategory)) {
+    return notFound();
   }
+
+  return await getCachedCategoryProducts(productCategory);
 }
 
 export default async function CategoriesPage({
@@ -95,7 +54,6 @@ export default async function CategoriesPage({
 }: {
   params: { name: string };
 }) {
-  noStore();
   const { data, title } = await getData(params.name);
   return (
     <section>

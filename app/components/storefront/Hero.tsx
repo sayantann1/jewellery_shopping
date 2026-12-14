@@ -6,20 +6,36 @@ import {
   CarouselNext,
   CarouselPrevious,
 } from "@/components/ui/carousel";
+import { unstable_cache } from "next/cache";
 import Image from "next/image";
 
-async function getData() {
-  const data = await prisma.banner.findMany({
-    orderBy: {
-      createdAt: "desc",
-    },
-  });
+const getCachedBanners = unstable_cache(
+  async () => {
+    return await prisma.banner.findMany({
+      orderBy: {
+        createdAt: "desc",
+      },
+    });
+  },
+  ["hero-banners"],
+  { revalidate: 300, tags: ["banners"] }
+);
 
-  return data;
+async function getData() {
+  try {
+    return await getCachedBanners();
+  } catch (error) {
+    console.error("Failed to load hero banners:", error);
+    return [];
+  }
 }
 
 export async function Hero() {
   const data = await getData();
+
+  if (data.length === 0) {
+    return null;
+  }
 
   return (
     <Carousel>

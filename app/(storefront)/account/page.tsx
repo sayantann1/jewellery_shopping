@@ -1,12 +1,12 @@
 import prisma from "@/app/lib/db";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { getKindeServerSession } from "@kinde-oss/kinde-auth-nextjs/server";
-import { LogOut, ShoppingBag, User } from "lucide-react";
+import { ShoppingBag } from "lucide-react";
+import { unstable_noStore as noStore } from "next/cache";
 import { redirect } from "next/navigation";
-// import { Suspense } from "react";
 
-export default async function page() {
+export default async function AccountPage() {
+  noStore();
   const { getUser } = getKindeServerSession();
   const user = await getUser();
 
@@ -53,7 +53,6 @@ export default async function page() {
             <p className="text-sm text-gray-500">Total orders</p>
           </CardContent>
         </Card>
-       
       </div>
       <h1 className="text-4xl font-bold my-4 gap-4">Your Order history</h1>
       <div className="flex flex-col gap-3">
@@ -62,7 +61,7 @@ export default async function page() {
             <div>
               <div className="flex justify-between">
                 <h1>Order {idx + 1}</h1>
-                {d.createdAt.getDate()} /{d.createdAt.getMonth()}/{" "}
+                {d.createdAt.getDate()} / {d.createdAt.getMonth() + 1} /{" "}
                 {d.createdAt.getFullYear()}
               </div>
               <div>
